@@ -393,6 +393,21 @@ button { cursor: pointer; }
 .dialog p { margin: 0 0 12px; }
 .dialog .button-row { margin-top: 20px; }
 
+/* 분야 관리 창 */
+.category-row { display: flex; gap: 8px; }
+.category-row select { flex: 1; min-width: 0; }
+.category-row .btn { flex: none; }
+.dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.dialog-head h2 { margin: 0; }
+.category-list { margin: 0 0 22px; padding: 0; list-style: none; }
+.category-list li { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.category-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; }
+.color-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+.color-choices { display: flex; gap: 12px; margin: 0; padding: 4px; border: 0; }
+.color-choices input { width: 26px; height: 26px; margin: 0; appearance: none; border-radius: 50%; cursor: pointer; }
+.color-choices input:checked { box-shadow: 0 0 0 3px var(--card-bg), 0 0 0 5px var(--title); }
+.color-choices input:focus-visible { outline-offset: 6px; }
+
 /* =========================================================
    9. 작은 화면(휴대폰) 배치
    ========================================================= */
@@ -534,9 +549,12 @@ button { cursor: pointer; }
           </div>
           <div class="field" data-field="category">
             <label for="category">학습 분야 <span class="required">*</span></label>
-            <select id="category" required aria-describedby="error-category">
-              <option value="">학습 분야 선택</option>
-            </select>
+            <div class="category-row">
+              <select id="category" required aria-describedby="error-category">
+                <option value="">학습 분야 선택</option>
+              </select>
+              <button type="button" class="btn" id="manage-categories">분야 관리</button>
+            </div>
             <p class="field-error" id="error-category" hidden></p>
           </div>
           <div class="field" data-field="topic">
@@ -640,6 +658,26 @@ button { cursor: pointer; }
   </div>
 </dialog>
 
+<!-- "분야 관리"를 눌렀을 때 나타나는 창 -->
+<dialog class="dialog" id="category-dialog" aria-labelledby="category-dialog-title">
+  <div class="dialog-head">
+    <h2 id="category-dialog-title">분야 관리</h2>
+    <button type="button" class="btn btn-small" id="category-close">닫기</button>
+  </div>
+  <ul class="category-list" id="category-list"></ul>
+  <form id="category-form" novalidate>
+    <div class="field" data-field="new-category">
+      <label for="new-category">새 분야 이름</label>
+      <input type="text" id="new-category" maxlength="20" autocomplete="off" aria-describedby="error-new-category">
+      <p class="field-error" id="error-new-category" role="alert" hidden></p>
+    </div>
+    <div class="color-row">
+      <fieldset class="color-choices" id="new-category-colors" aria-label="색"></fieldset>
+      <button type="submit" class="btn btn-primary">추가</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -661,6 +699,15 @@ const DEFAULT_CATEGORIES = [
   { id: "programming", name: "프로그래밍",   color: "#8fc1e3", hidden: false },
   { id: "ai",          name: "인공지능(AI)", color: "#c3b1e1", hidden: false },
   { id: "etc",         name: "기타",         color: "#e8d28a", hidden: false }
+];
+// 분야에 고를 수 있는 색입니다. 새 분야에는 첫 번째 색이 먼저 골라져 있습니다.
+const CATEGORY_COLORS = [
+  { name: "잎색",     value: "#a3c78f" },
+  { name: "하늘색",   value: "#8fc1e3" },
+  { name: "연보라색", value: "#c3b1e1" },
+  { name: "모래색",   value: "#e8d28a" },
+  { name: "살구색",   value: "#f2b48c" },
+  { name: "분홍색",   value: "#f0a6ba" }
 ];
 // v1.0에서 저장한 분야 이름을 id로 바꿀 때 씁니다. 예: "프로그래밍" → "programming"
 const OLD_CATEGORY_IDS = new Map(DEFAULT_CATEGORIES.map((category) => [category.name, category.id]));
@@ -980,6 +1027,8 @@ function getLevelIndex(xp) {
 
 function renderAll() {
   const minutesByDate = getMinutesByDate();
+  renderCategoryOptions();   // 목록이 선택 상자의 값으로 기록을 거르므로 먼저 그립니다.
+  renderCategoryList();
   renderDashboard(minutesByDate);
   renderCalendar(minutesByDate);
   renderDayRecords(minutesByDate);
@@ -1615,12 +1664,91 @@ function deleteRecord(id) {
   });
 }
 
+// ----- 분야 관리 -----
+
+// 학습 분야 선택 상자 두 곳(입력 폼, 목록 검색)에 분야 목록을 넣습니다. 화면에는 이름이 보이고 값은 id입니다.
+function renderCategoryOptions() {
+  for (const id of ["category", "filter-category"]) {
+    const select = $(id);
+    const selected = select.value;   // 다시 그려도 골라 둔 분야가 풀리지 않게 합니다.
+    select.replaceChildren(select.options[0], ...categories.map((category) => new Option(category.name, category.id)));
+    select.value = categories.some((category) => category.id === selected) ? selected : "";
+  }
+}
+
+function renderCategoryList() {
+  $("category-list").replaceChildren(...categories.map((category) => {
+    const item = createElement("li");
+    const dot = createElement("span", "category-dot");
+    dot.style.background = category.color;
+    item.append(dot, createElement("span", "", category.name));
+    return item;
+  }));
+}
+
+// 색을 고르는 동그란 버튼을 만듭니다.
+function renderColorChoices() {
+  $("new-category-colors").replaceChildren(...CATEGORY_COLORS.map((color, i) => {
+    const input = createElement("input");
+    input.type = "radio";
+    input.name = "new-category-color";
+    input.value = color.value;
+    input.defaultChecked = i === 0;   // 폼을 비우면 첫 번째 색으로 돌아갑니다.
+    input.title = color.name;
+    input.setAttribute("aria-label", color.name);
+    input.style.background = color.value;
+    return input;
+  }));
+}
+
+function resetCategoryForm() {
+  $("category-form").reset();
+  setFieldError("new-category", "");
+}
+
+function openCategoryDialog() {
+  resetCategoryForm();
+  $("category-dialog").showModal();
+}
+
+// 분야 이름을 검사해서 안내 문구를 돌려줍니다. 문제가 없으면 빈 글자입니다.
+// 앞뒤 공백과 대소문자만 다르면 같은 이름으로 봅니다.
+function checkCategoryName(name) {
+  const toKey = (text) => text.trim().toLowerCase();
+  if (toKey(name) === "") return "분야 이름을 입력해 주세요.";
+  const same = categories.find((category) => toKey(category.name) === toKey(name));
+  if (!same) return "";
+  return same.hidden ? "숨긴 분야에 있어요. 다시 보이기를 눌러 주세요." : "이미 있는 분야예요.";
+}
+
+function addCategory(event) {
+  event.preventDefault();
+  const name = $("new-category").value.trim();
+  const message = checkCategoryName(name);
+  if (message) {
+    setFieldError("new-category", message);
+    $("new-category").focus();
+    return;
+  }
+  const color = document.querySelector('input[name="new-category-color"]:checked').value;
+  const newCategory = { id: createId(), name, color, hidden: false };
+  if (!saveData({ records, categories: [...categories, newCategory], weeklyGoal })) {
+    // 화면 아래쪽 알림은 창 뒤에 가려지므로 창 안에도 보여 줍니다.
+    setFieldError("new-category", "저장하지 못했어요. 브라우저의 저장 공간을 확인해 주세요.");
+    return;
+  }
+  resetCategoryForm();
+  $("new-category").focus();
+}
+
 /* =========================================================
    8. JSON 백업과 복원
    ========================================================= */
 
 function backupRecords() {
-  if (records.length === 0) {
+  // 기록이 없어도 분야나 목표를 바꿨다면 백업할 수 있습니다.
+  const isCategoryChanged = JSON.stringify(categories) !== JSON.stringify(DEFAULT_CATEGORIES);
+  if (records.length === 0 && !isCategoryChanged && weeklyGoal === null) {
     showToast("백업할 학습 기록이 없어요.", { isError: true });
     return;
   }
@@ -1639,7 +1767,7 @@ function backupRecords() {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  showToast(`학습 기록 ${records.length}개를 백업했어요.`);
+  showToast(`학습 기록 ${records.length}개와 분야 ${categories.length}개를 백업했어요.`);
 }
 
 // 백업 파일의 내용을 기록, 분야, 목표로 읽습니다. 이 앱의 백업이 아니거나 잘못되었으면 null을 돌려줍니다.
@@ -1774,6 +1902,12 @@ function connectEvents() {
     if (event.inputType === "insertText" && event.data && /\D/.test(event.data)) event.preventDefault();
   });
 
+  // 분야 관리
+  $("manage-categories").addEventListener("click", openCategoryDialog);
+  $("category-close").addEventListener("click", () => $("category-dialog").close());
+  $("category-form").addEventListener("submit", addCategory);
+  $("new-category").addEventListener("input", () => setFieldError("new-category", ""));
+
   // 캘린더
   $("prev-month").addEventListener("click", () => moveMonth(-1));
   $("next-month").addEventListener("click", () => moveMonth(1));
@@ -1852,10 +1986,8 @@ function start() {
 
   connectEvents();
   applyData(loadData());
-  // 학습 분야 선택 상자 두 곳에 같은 분야 목록을 넣습니다. 화면에는 이름이 보이고 값은 id입니다.
-  for (const id of ["category", "filter-category"]) {
-    categories.forEach((category) => $(id).add(new Option(category.name, category.id)));
-  }
+  renderColorChoices();
+  renderCategoryOptions();   // 쓰던 글의 분야를 고를 수 있도록 폼을 채우기 전에 넣습니다.
   resetForm();
   const savedDraft = loadDraft();
   if (savedDraft) {
