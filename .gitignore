@@ -1,0 +1,5 @@
+# 개인 학습 기록 백업
+my-study-garden-backup-*.json
+
+# macOS
+.DS_Store
