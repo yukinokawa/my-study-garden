@@ -648,9 +648,21 @@ button { cursor: pointer; }
 /* =========================================================
    1. 기본 설정값
    ========================================================= */
-const STORAGE_KEY = "my_study_garden";   // localStorage에 저장할 때 쓰는 이름
-const DRAFT_KEY = "my_study_garden_draft";   // 쓰던 내용을 임시 저장할 때 쓰는 이름
-const CATEGORIES = ["SW 기초", "프로그래밍", "인공지능(AI)", "기타"];
+const STORAGE_KEY = "my_study_garden_v1_1";   // 기록, 분야, 목표를 localStorage에 저장할 때 쓰는 이름
+const DRAFT_KEY = "my_study_garden_v1_1_draft";   // 쓰던 내용을 임시 저장할 때 쓰는 이름
+const OLD_STORAGE_KEY = "my_study_garden";   // v1.0이 쓰던 이름 (읽기만 하고 고치거나 지우지 않습니다.)
+const OLD_DRAFT_KEY = "my_study_garden_draft";
+const BACKUP_APP = "my_study_garden";    // 백업 파일이 이 앱의 것인지 확인하는 값 (v1.0과 같아야 예전 백업을 불러올 수 있습니다.)
+
+// 처음에 있는 분야입니다. 기록에는 이름 대신 바뀌지 않는 id를 저장합니다.
+const DEFAULT_CATEGORIES = [
+  { id: "sw-basics",   name: "SW 기초",      color: "#a3c78f", hidden: false },
+  { id: "programming", name: "프로그래밍",   color: "#8fc1e3", hidden: false },
+  { id: "ai",          name: "인공지능(AI)", color: "#c3b1e1", hidden: false },
+  { id: "etc",         name: "기타",         color: "#e8d28a", hidden: false }
+];
+// v1.0에서 저장한 분야 이름을 id로 바꿀 때 씁니다. 예: "프로그래밍" → "programming"
+const OLD_CATEGORY_IDS = new Map(DEFAULT_CATEGORIES.map((category) => [category.name, category.id]));
 const WEEKDAYS = ["일", "월", "화", "수", "목", "금", "토"];
 const XP_PER_DAY = 10;                   // 학습한 날짜 하루당 경험치
 const MAX_MINUTES_PER_DAY = 1440;        // 하루에 기록할 수 있는 최대 학습시간 (24시간)
@@ -683,6 +695,8 @@ const CHEER_MESSAGES = [
    2. 프로그램의 현재 상태
    ========================================================= */
 let records = [];            // 전체 학습 기록
+let categories = DEFAULT_CATEGORIES;   // 학습 분야 목록
+let weeklyGoal = null;       // 주간 목표 시간 (정하지 않았으면 null)
 let editingId = null;        // 수정 중인 기록의 id (새 기록 작성 중이면 null)
 let selectedDate = null;     // 캘린더에서 클릭한 날짜
 let calendarYear;            // 캘린더에 표시 중인 연도
@@ -750,14 +764,30 @@ function createId() {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
 }
 
+// 분야 id로 화면에 보여 줄 이름을 찾습니다.
+function getCategoryName(id) {
+  return categories.find((category) => category.id === id).name;
+}
+
+// v1.0의 기록이나 쓰던 글에 있는 분야 이름을 id로 바꿉니다. 모르는 이름이면 빈 글자가 됩니다.
+function convertOldCategory(item) {
+  if (item === null || typeof item !== "object") return item;
+  return { ...item, category: OLD_CATEGORY_IDS.get(item.category) || "" };
+}
+
+// v1.0 형식의 기록 목록을 v1.1 형식으로 바꿉니다. 하나라도 잘못되었으면 null을 돌려줍니다.
+function convertOldRecords(list) {
+  return Array.isArray(list) ? normalizeRecords(list.map(convertOldCategory), DEFAULT_CATEGORIES) : null;
+}
+
 // 기록 하나가 올바른 형식인지 검사합니다. 문제가 있으면 null을 돌려줍니다.
-function normalizeRecord(item) {
+function normalizeRecord(item, categoryList) {
   if (item === null || typeof item !== "object") return null;
 
   const isText = (value) => value === undefined || typeof value === "string";
   const isCorrect =
     isValidDate(item.date) &&
-    CATEGORIES.includes(item.category) &&
+    categoryList.some((category) => category.id === item.category) &&
     typeof item.topic === "string" && item.topic.trim() !== "" &&
     Number.isSafeInteger(item.minutes) && item.minutes >= 1 &&
     Number.isInteger(item.understanding) && item.understanding >= 1 && item.understanding <= 5 &&
@@ -779,12 +809,12 @@ function normalizeRecord(item) {
 }
 
 // 기록 목록 전체를 검사합니다. 하나라도 잘못되었으면 null을 돌려줍니다.
-function normalizeRecords(list) {
+function normalizeRecords(list, categoryList) {
   if (!Array.isArray(list)) return null;
   const usedIds = new Set();
   const result = [];
   for (const item of list) {
-    const record = normalizeRecord(item);
+    const record = normalizeRecord(item, categoryList);
     if (!record) return null;
     if (usedIds.has(record.id)) record.id = createId();   // 같은 id가 있으면 새로 부여
     usedIds.add(record.id);
@@ -793,37 +823,95 @@ function normalizeRecords(list) {
   return result;
 }
 
-// 저장된 기록을 불러옵니다. 처음 실행하면 빈 목록으로 시작합니다.
-function loadRecords() {
+// 분야 목록을 검사합니다. 하나라도 잘못되었으면 null을 돌려줍니다.
+function normalizeCategories(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const isCorrect = list.every((item) =>
+    item !== null && typeof item === "object" &&
+    typeof item.id === "string" && item.id !== "" &&
+    typeof item.name === "string" && item.name.trim() !== "" &&
+    typeof item.color === "string" && /^#[0-9a-f]{6}$/i.test(item.color) &&
+    typeof item.hidden === "boolean");
+  if (!isCorrect || new Set(list.map((item) => item.id)).size !== list.length) return null;
+  return list.map(({ id, name, color, hidden }) => ({ id, name, color, hidden }));
+}
+
+// 저장된 데이터 전체(기록, 분야, 목표)를 검사합니다. 하나라도 잘못되었으면 null을 돌려줍니다.
+function normalizeData(data) {
+  if (data === null || typeof data !== "object") return null;
+  const categoryList = normalizeCategories(data.categories);
+  const recordList = categoryList && normalizeRecords(data.records, categoryList);
+  const goal = data.weeklyGoal;
+  const isGoalCorrect = goal === null || (Number.isInteger(goal) && goal >= 1 && goal <= 168);
+  if (!recordList || !isGoalCorrect) return null;
+  return { records: recordList, categories: categoryList, weeklyGoal: goal };
+}
+
+// JSON 글자를 읽습니다. 형식이 깨졌으면 null을 돌려줍니다.
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    return null;
+  }
+}
+
+// 저장된 데이터를 불러옵니다. v1.1을 처음 열었다면 v1.0의 데이터를 옮겨 옵니다.
+function loadData() {
+  const emptyData = { records: [], categories: DEFAULT_CATEGORIES, weeklyGoal: null };
   let saved = null;
   try {
     saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === null) return migrateOldData(emptyData);
   } catch (error) {
     showToast("브라우저 설정 때문에 저장 공간을 사용할 수 없어요.", { isError: true });
+    return emptyData;
   }
-  if (saved === null) return [];
 
-  let list = null;
-  try {
-    list = normalizeRecords(JSON.parse(saved));
-  } catch (error) {
-    // JSON 형식이 깨진 경우입니다. 아래에서 함께 처리합니다.
-  }
-  if (list) return list;
+  const data = normalizeData(parseJson(saved));
+  if (data) return data;
 
   // 저장된 내용이 손상되었다면 덮어쓰기 전에 원본을 따로 보관합니다.
   try {
     localStorage.setItem(`${STORAGE_KEY}_damaged`, saved);
   } catch (error) { /* 보관할 공간이 없으면 넘어갑니다. */ }
   showToast(`저장된 기록을 읽을 수 없어 빈 상태로 시작했어요.\n원본은 ${STORAGE_KEY}_damaged에 보관했습니다.`, { isError: true });
-  return [];
+  return emptyData;
 }
 
-// 새 목록을 저장하고 화면 전체를 갱신합니다. 추가, 수정, 삭제, 복원이 모두 이 함수를 거칩니다.
+// v1.0의 기록과 쓰던 글을 v1.1의 key로 옮깁니다. v1.0의 데이터는 읽기만 합니다.
+// v1.1의 기록 key가 생기면 다시 실행되지 않으므로, 옮길 기록이 없어도 key를 만듭니다.
+function migrateOldData(emptyData) {
+  const saved = localStorage.getItem(OLD_STORAGE_KEY);
+  const oldRecords = saved === null ? [] : convertOldRecords(parseJson(saved));
+  if (!oldRecords) {
+    showToast("v1.0의 기록을 읽을 수 없어 빈 상태로 시작했어요.\nv1.0의 데이터는 그대로 두었습니다.", { isError: true });
+    return emptyData;
+  }
+
+  const data = { ...emptyData, records: oldRecords };
+  const oldDraft = loadDraft();
+  try {
+    // 기록 key가 "옮기기를 마쳤다"는 표시이므로 쓰던 글을 먼저 저장합니다.
+    if (oldDraft) localStorage.setItem(DRAFT_KEY, JSON.stringify(oldDraft));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  } catch (error) {
+    // 기록 key를 만들지 못했으므로 다음에 열 때 다시 옮깁니다.
+    showToast("저장하지 못했어요. 브라우저의 저장 공간을 확인해 주세요.", { isError: true });
+  }
+  return data;
+}
+
+// 불러온 데이터를 프로그램의 현재 상태로 정합니다.
+function applyData(data) {
+  ({ records, categories, weeklyGoal } = data);
+}
+
+// 새 기록 목록을 분야, 목표와 함께 저장하고 화면 전체를 갱신합니다. 추가, 수정, 삭제, 복원이 모두 이 함수를 거칩니다.
 // 저장에 실패하면 기존 기록을 그대로 두고 false를 돌려줍니다.
 function saveRecords(newRecords) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(newRecords));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ records: newRecords, categories, weeklyGoal }));
   } catch (error) {
     showToast("기록을 저장하지 못했어요. 브라우저의 저장 공간을 확인해 주세요.", { isError: true });
     return false;
@@ -943,18 +1031,18 @@ function renderDashboard(minutesByDate) {
   }
 
   // 분야별 막대그래프: 가장 오래 학습한 분야를 100%로 두고 비교합니다.
-  const totals = CATEGORIES.map((category) =>
-    records.filter((record) => record.category === category)
+  const totals = categories.map((category) =>
+    records.filter((record) => record.category === category.id)
            .reduce((sum, record) => sum + record.minutes, 0)
   );
   const maxTotal = Math.max(...totals);
-  $("category-chart").replaceChildren(...CATEGORIES.map((category, i) => {
+  $("category-chart").replaceChildren(...categories.map((category, i) => {
     const row = createElement("div", "chart-row");
     const track = createElement("div", "chart-track");
     const fill = createElement("div", "chart-fill");
     fill.style.width = maxTotal > 0 ? `${(totals[i] / maxTotal) * 100}%` : "0%";
     track.append(fill);
-    row.append(createElement("span", "", category), track, createElement("span", "chart-value", formatMinutes(totals[i])));
+    row.append(createElement("span", "", category.name), track, createElement("span", "chart-value", formatMinutes(totals[i])));
     return row;
   }));
 }
@@ -1168,7 +1256,7 @@ function createRecordElement(record, isOpen) {
   const meta = createElement("div", "record-meta");
   meta.append(
     createElement("span", "", `🪟 ${record.date}`),
-    createElement("span", "pill", record.category),
+    createElement("span", "pill", getCategoryName(record.category)),
     createElement("span", "", `⏳ ${formatMinutes(record.minutes)}`),
     createElement("span", "", `${MOONS[record.understanding - 1]} 이해도 ${record.understanding}`)
   );
@@ -1243,7 +1331,7 @@ function validateForm() {
     // "2026-12-29" 형식은 글자 순서와 날짜 순서가 같아서 바로 비교할 수 있습니다.
     errors.date = "오늘 이후의 날짜는 기록할 수 없어요.";
   }
-  if (!CATEGORIES.includes($("category").value)) errors.category = "학습 분야를 선택해 주세요.";
+  if (!categories.some((category) => category.id === $("category").value)) errors.category = "학습 분야를 선택해 주세요.";
   if ($("topic").value.trim() === "") errors.topic = "학습 주제를 입력해 주세요.";
 
   if (minutesText === "" && !minutesInput.validity.badInput) {
@@ -1367,9 +1455,13 @@ function setDraft(values) {
 }
 
 // 지난번에 쓰던 내용을 읽습니다. 형식이 잘못되었으면 null을 돌려줍니다.
+// 아직 v1.0의 데이터를 옮기지 않았다면(v1.1의 기록 key가 없으면) v1.0에서 쓰던 글을 읽습니다.
 function loadDraft() {
   try {
-    const values = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    let values = JSON.parse(localStorage.getItem(DRAFT_KEY));
+    if (values === null && localStorage.getItem(STORAGE_KEY) === null) {
+      values = convertOldCategory(JSON.parse(localStorage.getItem(OLD_DRAFT_KEY)));
+    }
     if (values === null || typeof values !== "object") return null;
     if (!FORM_FIELDS.every((name) => typeof values[name] === "string")) return null;
     if (![0, 1, 2, 3, 4, 5].includes(values.understanding)) return null;
@@ -1526,7 +1618,11 @@ function backupRecords() {
     showToast("백업할 학습 기록이 없어요.", { isError: true });
     return;
   }
-  const backup = { app: STORAGE_KEY, version: 1, exportedAt: new Date().toISOString(), records };
+  // 백업 파일은 아직 v1.0과 같은 형식이라 분야를 이름으로 적습니다.
+  const backup = {
+    app: BACKUP_APP, version: 1, exportedAt: new Date().toISOString(),
+    records: records.map((record) => ({ ...record, category: getCategoryName(record.category) }))
+  };
   const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
 
   // 보이지 않는 다운로드 링크를 만들어 클릭합니다.
@@ -1548,7 +1644,7 @@ async function restoreRecords(event) {
   let restored = null;
   try {
     const data = JSON.parse(await file.text());
-    if (data && data.app === STORAGE_KEY) restored = normalizeRecords(data.records);
+    if (data && data.app === BACKUP_APP) restored = convertOldRecords(data.records);
   } catch (error) {
     // JSON이 아닌 파일입니다. 아래에서 안내합니다.
   }
@@ -1699,7 +1795,7 @@ function connectEvents() {
   // 다른 탭에서 기록이 바뀌면 이 탭에도 반영합니다. (서로 덮어써서 기록이 사라지는 문제 방지)
   window.addEventListener("storage", (event) => {
     if (event.key !== STORAGE_KEY && event.key !== null) return;
-    records = loadRecords();
+    applyData(loadData());
     if (editingId !== null && !records.some((record) => record.id === editingId)) setEditMode(null);
     renderAll();
   });
@@ -1734,11 +1830,6 @@ function updateToday() {
    11. 프로그램 시작
    ========================================================= */
 function start() {
-  // 학습 분야 선택 상자 두 곳에 같은 분야 목록을 넣습니다.
-  for (const id of ["category", "filter-category"]) {
-    CATEGORIES.forEach((category) => $(id).add(new Option(category, category)));
-  }
-
   const today = new Date();
   calendarYear = today.getFullYear();
   calendarMonth = today.getMonth();
@@ -1747,7 +1838,11 @@ function start() {
   $("date").max = shownToday;       // 날짜 선택 창에서 오늘 이후를 고를 수 없게 합니다.
 
   connectEvents();
-  records = loadRecords();
+  applyData(loadData());
+  // 학습 분야 선택 상자 두 곳에 같은 분야 목록을 넣습니다. 화면에는 이름이 보이고 값은 id입니다.
+  for (const id of ["category", "filter-category"]) {
+    categories.forEach((category) => $(id).add(new Option(category.name, category.id)));
+  }
   resetForm();
   const savedDraft = loadDraft();
   if (savedDraft) {
