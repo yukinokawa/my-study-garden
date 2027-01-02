@@ -210,6 +210,11 @@ button { cursor: pointer; }
 .chart-fill { height: 100%; background: var(--leaf); transition: width 0.4s ease; }
 .chart-value { color: var(--text-soft); text-align: right; }
 
+/* 공부 타이머: 왼쪽에 시간, 오른쪽에 버튼 */
+.timer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; }
+.timer-time { color: var(--title); font-size: 48px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }   /* 숫자 폭을 같게 해서 1초마다 흔들리지 않게 합니다. */
+.timer-time.paused { color: var(--text-soft); }
+
 /* =========================================================
    5. 학습 캘린더 (온실 유리창)
    ========================================================= */
@@ -508,6 +513,17 @@ button { cursor: pointer; }
       <div id="category-chart"></div>
     </section>
 
+    <!-- ===== 공부 타이머 ===== -->
+    <section class="card" aria-labelledby="timer-title">
+      <h2 id="timer-title">⏱️ 공부 타이머</h2>
+      <div class="timer">
+        <div class="timer-time" id="timer-time" role="timer" aria-labelledby="timer-title">00:00:00</div>
+        <div class="button-row">
+          <button type="button" class="btn btn-primary" id="timer-toggle">시작</button>
+        </div>
+      </div>
+    </section>
+
     <!-- ===== 학습 캘린더 ===== -->
     <section class="card card-greenhouse" aria-labelledby="calendar-heading">
       <h2 id="calendar-heading">🪟 나의 학습 온실</h2>
@@ -785,6 +801,10 @@ let editOrigin = null;       // 수정 버튼을 누른 목록의 id (수정이 
 let visibleCount = PAGE_SIZE;    // 목록에 보여 줄 기록 수
 let pendingRestore = null;   // 합칠지 바꿀지 기다리는 백업 내용 (기록, 분야, 목표)
 let shownToday;              // 화면에 "오늘"로 표시 중인 날짜
+// 공부 타이머 (시작 전이면 null)
+// date: 시작한 날짜, elapsed: 마지막으로 켜기 전까지 잰 시간(밀리초), startedAt: 마지막으로 켠 시각 (멈춰 있으면 null)
+let timer = null;
+let timerInterval;
 
 // document.getElementById를 짧게 쓰기 위한 함수
 const $ = (id) => document.getElementById(id);
@@ -824,6 +844,13 @@ function formatMinutes(total) {
   const minutes = total % 60;
   if (hours === 0) return `${minutes}분`;
   return minutes === 0 ? `${hours}시간` : `${hours}시간 ${minutes}분`;
+}
+
+// 타이머의 시간을 "00:42:10"처럼 바꿉니다. 1초보다 짧은 시간은 버립니다.
+function formatClock(milliseconds) {
+  const seconds = Math.floor(milliseconds / 1000);
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((number) => String(number).padStart(2, "0")).join(":");
 }
 
 // "2026-12-04" → "12월 4일"
@@ -1928,7 +1955,49 @@ function addCategory(event) {
 }
 
 /* =========================================================
-   8. JSON 백업과 복원
+   8. 공부 타이머
+   ========================================================= */
+
+// 지금까지 공부한 시간(밀리초)입니다. 1씩 더하지 않고 시각의 차이로 계산하므로,
+// 다른 탭을 보거나 컴퓨터가 느려져도 시간이 틀어지지 않습니다.
+function getTimerElapsed() {
+  if (timer === null) return 0;
+  if (timer.startedAt === null) return timer.elapsed;
+  return timer.elapsed + Math.max(0, Date.now() - timer.startedAt);   // 컴퓨터의 시계를 뒤로 돌려도 줄지 않게 합니다.
+}
+
+// "시작", "일시정지", "이어하기" 버튼
+function toggleTimer() {
+  if (timer === null) {
+    timer = { date: getTodayKey(), elapsed: 0, startedAt: Date.now() };
+  } else if (timer.startedAt === null) {
+    timer = { ...timer, startedAt: Date.now() };
+  } else {
+    timer = { ...timer, elapsed: getTimerElapsed(), startedAt: null };
+  }
+  renderTimer();
+}
+
+// 타이머의 시간과 버튼을 지금 상태에 맞춥니다.
+function renderTimer() {
+  const isRunning = timer !== null && timer.startedAt !== null;
+  const button = $("timer-toggle");
+  button.textContent = timer === null ? "시작" : isRunning ? "일시정지" : "이어하기";
+  button.classList.toggle("btn-primary", !isRunning);
+  $("timer-time").classList.toggle("paused", timer !== null && !isRunning);
+  renderTimerTime();
+
+  clearInterval(timerInterval);
+  if (isRunning) timerInterval = setInterval(renderTimerTime, 200);   // 초가 바뀌는 순간을 놓치지 않게 1초보다 자주 확인합니다.
+}
+
+function renderTimerTime() {
+  const text = formatClock(getTimerElapsed());
+  if ($("timer-time").textContent !== text) $("timer-time").textContent = text;
+}
+
+/* =========================================================
+   9. JSON 백업과 복원
    ========================================================= */
 
 // 기록이 없고 분야와 목표도 처음 그대로인지 확인합니다. 그렇다면 백업할 것도, 지워질 것도 없습니다.
@@ -2083,7 +2152,7 @@ function finishRestore(isMerge) {
 }
 
 /* =========================================================
-   9. 알림 메시지
+   10. 알림 메시지
    ========================================================= */
 // options.isError: 오류 알림, options.undo: "되돌리기" 버튼을 눌렀을 때 실행할 함수,
 // options.isForm: 되돌리는 대상이 입력 폼인지
@@ -2121,7 +2190,7 @@ function hideToast() {
 }
 
 /* =========================================================
-   10. 버튼과 입력칸에 기능 연결
+   11. 버튼과 입력칸에 기능 연결
    ========================================================= */
 function connectEvents() {
   // 입력 폼
@@ -2144,6 +2213,9 @@ function connectEvents() {
   $("minutes").addEventListener("beforeinput", (event) => {
     if (event.inputType === "insertText" && event.data && /\D/.test(event.data)) event.preventDefault();
   });
+
+  // 공부 타이머
+  $("timer-toggle").addEventListener("click", toggleTimer);
 
   // 분야 관리
   $("manage-categories").addEventListener("click", openCategoryDialog);
@@ -2217,7 +2289,7 @@ function updateToday() {
 }
 
 /* =========================================================
-   11. 프로그램 시작
+   12. 프로그램 시작
    ========================================================= */
 function start() {
   const today = new Date();
