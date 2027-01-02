@@ -406,6 +406,10 @@ button { cursor: pointer; }
 .category-list .button-row { margin: 0; }
 .category-name { flex: 1; min-width: 0; }
 .category-list .btn { flex: none; }
+#category-dialog [data-field="category-list"] .field-error { margin: -10px 0 22px; }
+#hidden-categories { margin-top: 28px; }
+#hidden-categories h3 { margin: 0; color: var(--text-soft); font-size: 14px; font-weight: 600; }
+#hidden-category-list { margin-bottom: 0; }
 .category-dot { flex: none; width: 12px; height: 12px; border-radius: 50%; }
 .color-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
 .color-choices { display: flex; gap: 12px; margin: 0; padding: 4px; border: 0; }
@@ -432,6 +436,8 @@ button { cursor: pointer; }
   .stat:nth-child(n + 3) { border-top: 1px solid var(--border); }
   .stat:last-child { grid-column: 1 / -1; }
   .chart-row { grid-template-columns: 84px 1fr 78px; gap: 8px; font-size: 13px; }
+  .category-list li { flex-wrap: wrap; }
+  .category-name { flex-basis: calc(100% - 22px); }   /* 버튼을 이름 아래 줄로 내립니다. */
   .calendar-nav { height: 118px; }
   .calendar-nav::after { clip-path: polygon(50% 6px, calc(100% - 14px) 100%, 14px 100%); }
   .calendar-title { font-size: 21px; }
@@ -670,6 +676,9 @@ button { cursor: pointer; }
     <button type="button" class="btn btn-small" id="category-close">닫기</button>
   </div>
   <ul class="category-list" id="category-list"></ul>
+  <div data-field="category-list">
+    <p class="field-error" id="error-category-list" role="alert" hidden></p>
+  </div>
   <form id="category-form" novalidate>
     <div class="field" data-field="new-category">
       <label for="new-category">새 분야 이름</label>
@@ -681,6 +690,10 @@ button { cursor: pointer; }
       <button type="submit" class="btn btn-primary">추가</button>
     </div>
   </form>
+  <section id="hidden-categories" aria-labelledby="hidden-categories-title" hidden>
+    <h3 id="hidden-categories-title">숨긴 분야</h3>
+    <ul class="category-list" id="hidden-category-list"></ul>
+  </section>
 </dialog>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -823,6 +836,11 @@ function createId() {
 // 기록에는 id만 있으므로 화면에 보여 줄 이름과 색은 분야 목록에서 찾습니다.
 function getCategory(id) {
   return categories.find((category) => category.id === id);
+}
+
+// 선택 상자와 통계에 보여 줄 이름입니다. 숨긴 분야에는 "(숨김)"을 붙입니다.
+function getCategoryLabel(category) {
+  return category.hidden ? `${category.name} (숨김)` : category.name;
 }
 
 // v1.0의 기록이나 쓰던 글에 있는 분야 이름을 id로 바꿉니다. 모르는 이름이면 빈 글자가 됩니다.
@@ -1094,19 +1112,21 @@ function renderDashboard(minutesByDate) {
   }
 
   // 분야별 막대그래프: 가장 오래 학습한 분야를 100%로 두고 비교합니다.
-  const totals = categories.map((category) =>
-    records.filter((record) => record.category === category.id)
-           .reduce((sum, record) => sum + record.minutes, 0)
-  );
-  const maxTotal = Math.max(...totals);
-  $("category-chart").replaceChildren(...categories.map((category, i) => {
+  // 숨긴 분야는 기록이 있을 때만 보여 줍니다.
+  const rows = categories.map((category) => ({
+    category,
+    total: records.filter((record) => record.category === category.id)
+                  .reduce((sum, record) => sum + record.minutes, 0)
+  })).filter(({ category, total }) => !category.hidden || total > 0);
+  const maxTotal = Math.max(...rows.map(({ total }) => total));
+  $("category-chart").replaceChildren(...rows.map(({ category, total }) => {
     const row = createElement("div", "chart-row");
     const track = createElement("div", "chart-track");
     const fill = createElement("div", "chart-fill");
     fill.style.background = category.color;
-    fill.style.width = maxTotal > 0 ? `${(totals[i] / maxTotal) * 100}%` : "0%";
+    fill.style.width = maxTotal > 0 ? `${(total / maxTotal) * 100}%` : "0%";
     track.append(fill);
-    row.append(createElement("span", "", category.name), track, createElement("span", "chart-value", formatMinutes(totals[i])));
+    row.append(createElement("span", "", getCategoryLabel(category)), track, createElement("span", "chart-value", formatMinutes(total)));
     return row;
   }));
 }
@@ -1482,6 +1502,7 @@ function readForm() {
 }
 
 function fillForm(values) {
+  renderFormCategoryOptions(values.category);   // 숨긴 분야의 기록이면 그 분야도 고를 수 있게 넣습니다.
   FORM_FIELDS.forEach((name) => { $(name).value = values[name]; });
   document.querySelectorAll('input[name="understanding"]').forEach((radio) => {
     radio.checked = Number(radio.value) === values.understanding;
@@ -1550,6 +1571,8 @@ function handleInput(event) {
     setDraft(hasContent(values) ? values : null);
   }
   if (event.target.id === "date") renderLastGoal();
+  // 숨긴 분야에서 다른 분야로 바꿨다면 숨긴 분야를 선택 상자에서 뺍니다.
+  if (event.target.id === "category") renderFormCategoryOptions(event.target.value);
 }
 
 // "입력 내용 초기화" 또는 "수정 취소" 버튼
@@ -1636,6 +1659,7 @@ function setEditMode(id) {
   $("edit-notice-draft").hidden = draft === null;
   $("draft-status").hidden = isEditing;
   renderLastGoal();
+  renderFormCategoryOptions($("category").value);   // 앞의 기록 때문에 넣어 둔 숨긴 분야를 뺍니다.
 }
 
 // 선택한 기록의 내용을 입력 폼에 채웁니다. originId는 수정 버튼을 누른 목록의 id입니다.
@@ -1678,24 +1702,37 @@ function deleteRecord(id) {
 
 // ----- 분야 관리 -----
 
-// 학습 분야 선택 상자 두 곳(입력 폼, 목록 검색)에 분야 목록을 넣습니다. 화면에는 이름이 보이고 값은 id입니다.
+// 학습 분야 선택 상자에 분야 목록을 넣고 selected를 골라 둡니다. 화면에는 이름이 보이고 값은 id입니다.
+function fillCategorySelect(select, list, selected) {
+  select.replaceChildren(select.options[0], ...list.map((category) => new Option(getCategoryLabel(category), category.id)));
+  select.value = list.some((category) => category.id === selected) ? selected : "";
+}
+
+// 입력 폼에는 숨긴 분야를 빼고 넣습니다. 지금 골라 둔 분야와 수정 중인 기록의 원래 분야는 숨겼어도 남깁니다.
+function renderFormCategoryOptions(selected) {
+  const editingRecord = records.find((record) => record.id === editingId);
+  const kept = [selected, editingRecord && editingRecord.category];
+  fillCategorySelect($("category"), categories.filter((category) => !category.hidden || kept.includes(category.id)), selected);
+}
+
+// 선택 상자 두 곳(입력 폼, 목록 검색)을 다시 그립니다. 골라 둔 분야는 풀리지 않습니다.
 function renderCategoryOptions() {
-  for (const id of ["category", "filter-category"]) {
-    const select = $(id);
-    const selected = select.value;   // 다시 그려도 골라 둔 분야가 풀리지 않게 합니다.
-    select.replaceChildren(select.options[0], ...categories.map((category) => new Option(category.name, category.id)));
-    select.value = categories.some((category) => category.id === selected) ? selected : "";
-  }
+  renderFormCategoryOptions($("category").value);
+  fillCategorySelect($("filter-category"), categories, $("filter-category").value);
 }
 
 function renderCategoryList() {
   const list = $("category-list");
   const openedRow = list.querySelector(".editing");
-  list.replaceChildren(...categories.map((category) => {
+  list.replaceChildren(...categories.filter((category) => !category.hidden).map((category) => {
     if (category.id !== editingCategoryId) return createCategoryRow(category);
     // 바꾸는 중에 목록을 다시 그려도(예: 새 분야 추가) 적던 이름과 색이 지워지지 않게 그대로 씁니다.
     return openedRow && openedRow.dataset.id === category.id ? openedRow : createCategoryEditRow(category);
   }));
+  const hiddenCategories = categories.filter((category) => category.hidden);
+  $("hidden-category-list").replaceChildren(...hiddenCategories.map(createCategoryRow));
+  $("hidden-categories").hidden = hiddenCategories.length === 0;
+  setFieldError("category-list", "");
 }
 
 function createCategoryRow(category) {
@@ -1703,12 +1740,42 @@ function createCategoryRow(category) {
   item.dataset.id = category.id;
   const dot = createElement("span", "category-dot");
   dot.style.background = category.color;
-  const editButton = createElement("button", "btn btn-small", "이름과 색 바꾸기");
-  editButton.type = "button";
-  editButton.setAttribute("aria-label", `${category.name} 이름과 색 바꾸기`);
-  editButton.addEventListener("click", () => startCategoryEdit(category.id));
-  item.append(dot, createElement("span", "category-name", category.name), editButton);
+  item.append(dot, createElement("span", "category-name", category.name));
+
+  const addButton = (text, onClick) => {
+    const button = createElement("button", "btn btn-small", text);
+    button.type = "button";
+    button.setAttribute("aria-label", `${category.name} ${text}`);
+    button.addEventListener("click", onClick);
+    item.append(button);
+  };
+  if (category.hidden) {
+    addButton("다시 보이기", () => setCategoryHidden(category.id, false));
+  } else {
+    addButton("이름과 색 바꾸기", () => startCategoryEdit(category.id));
+    addButton("숨기기", () => setCategoryHidden(category.id, true));
+  }
   return item;
+}
+
+// 목록을 다시 그리면 누른 버튼이 사라지므로, 키보드로 이어서 쓸 수 있게 그 분야의 첫 버튼으로 이동합니다.
+function focusCategoryRow(id) {
+  const row = [...$("category-dialog").querySelectorAll(".category-list li")].find((item) => item.dataset.id === id);
+  if (row) row.querySelector("button").focus();
+}
+
+// 분야를 숨기거나 다시 보이게 합니다. 지우는 것이 아니므로 기록은 그대로 남습니다.
+function setCategoryHidden(id, hidden) {
+  if (hidden && categories.filter((category) => !category.hidden).length === 1) {
+    setFieldError("category-list", "분야는 하나 이상 있어야 해요.");
+    return;
+  }
+  const updated = categories.map((category) => (category.id === id ? { ...category, hidden } : category));
+  if (!saveData({ records, categories: updated, weeklyGoal })) {
+    setFieldError("category-list", SAVE_FAILED_MESSAGE);
+    return;
+  }
+  focusCategoryRow(id);
 }
 
 // 이름과 색을 바꾸는 입력칸이 있는 줄을 만듭니다.
@@ -1778,8 +1845,7 @@ function startCategoryEdit(id) {
 function finishCategoryEdit(id) {
   editingCategoryId = null;
   renderCategoryList();
-  const row = [...$("category-list").children].find((item) => item.dataset.id === id);
-  if (row) row.querySelector("button").focus();
+  focusCategoryRow(id);
 }
 
 // 분야의 이름과 색만 바꿉니다. 기록에는 분야의 id가 있으므로 기록은 고치지 않아도 됩니다.
