@@ -659,7 +659,7 @@ button { cursor: pointer; }
   </main>
 </div>
 
-<!-- 백업 파일을 불러왔고 현재 기록도 있을 때 나타나는 창 -->
+<!-- 백업 파일을 불러왔고, 현재 기록이 있거나 분야나 목표를 바꿔 두었을 때 나타나는 창 -->
 <dialog class="dialog" id="restore-dialog" aria-labelledby="restore-title">
   <h2 id="restore-title">백업 파일을 어떻게 불러올까요?</h2>
   <dl class="restore-summary">
@@ -667,7 +667,7 @@ button { cursor: pointer; }
     <dt>백업</dt><dd id="restore-backup"></dd>
   </dl>
   <p class="hint">합치기: 현재 기록, 분야, 목표는 그대로 두고, 백업에만 있는 기록과 분야를 더해요.</p>
-  <p class="hint">바꾸기: 현재 기록을 모두 지우고 백업 파일의 기록으로 바꿔요.</p>
+  <p class="hint" id="restore-replace-hint"></p>
   <div class="button-row">
     <button type="button" class="btn btn-primary" id="restore-merge">합치기</button>
     <button type="button" class="btn btn-danger" id="restore-replace">바꾸기</button>
@@ -1924,10 +1924,14 @@ function addCategory(event) {
    8. JSON 백업과 복원
    ========================================================= */
 
+// 기록이 없고 분야와 목표도 처음 그대로인지 확인합니다. 그렇다면 백업할 것도, 지워질 것도 없습니다.
+function isUntouched() {
+  return records.length === 0 && weeklyGoal === null &&
+    JSON.stringify(categories) === JSON.stringify(DEFAULT_CATEGORIES);
+}
+
 function backupRecords() {
-  // 기록이 없어도 분야나 목표를 바꿨다면 백업할 수 있습니다.
-  const isCategoryChanged = JSON.stringify(categories) !== JSON.stringify(DEFAULT_CATEGORIES);
-  if (records.length === 0 && !isCategoryChanged && weeklyGoal === null) {
+  if (isUntouched()) {
     showToast("백업할 학습 기록이 없어요.", { isError: true });
     return;
   }
@@ -1975,15 +1979,18 @@ async function restoreRecords(event) {
   }
 
   pendingRestore = restored;
-  if (records.length === 0) {
+  if (isUntouched()) {
     finishRestore(false);
     return;
   }
-  // 현재 기록이 있으면 합칠지 바꿀지 먼저 물어봅니다.
+  // 지워질 것이 있으면 합칠지 바꿀지 먼저 물어봅니다.
   $("restore-current").textContent = describeData({ records, categories, weeklyGoal });
   $("restore-backup").textContent = restored.isOld
     ? `기록 ${restored.records.length}개, 분야와 목표 정보 없음`
     : describeData(restored);
+  $("restore-replace-hint").textContent = restored.isOld
+    ? "바꾸기: 현재 기록을 모두 지우고 백업 파일의 기록으로 바꿔요. 분야와 목표는 그대로 남아요."
+    : "바꾸기: 현재 기록, 분야, 목표를 모두 지우고 백업 파일의 내용으로 바꿔요.";
   $("restore-dialog").showModal();
 }
 
@@ -2012,11 +2019,38 @@ function mergeBackup(backup) {
   return { records: [...records, ...addedRecords], categories: mergedCategories, weeklyGoal };
 }
 
+// 백업을 불러오거나 되돌린 뒤, 사라진 분야나 기록을 쓰고 있던 입력 폼을 정리합니다.
+function cleanFormAfterRestore() {
+  // 쓰던 글의 분야가 없어졌다면 글은 남기고 분야만 비웁니다.
+  if (draft && draft.category !== "" && !getCategory(draft.category)) {
+    const values = { ...draft, category: "" };
+    setDraft(hasContent(values) ? values : null);
+  }
+  // 수정 중이던 기록이 사라졌다면 수정도 끝냅니다.
+  if (editingId !== null && !records.some((record) => record.id === editingId)) closeEdit();
+}
+
+// 백업을 불러올 때 비워진 분야를 되돌립니다. 그 사이에 다른 분야를 골랐다면 고른 것을 그대로 둡니다.
+function restoreFormCategory(before) {
+  const isCleared = before.draft && before.draft.category !== "" && (!draft || draft.category === "");
+  if (isCleared) setDraft({ ...(draft || before.draft), category: before.draft.category });
+
+  const category = editingId === null ? (draft ? draft.category : "")
+    : editingId === before.editingId ? before.category : "";
+  if ($("category").value === "" && category !== "") {
+    renderFormCategoryOptions(category);
+    setFieldError("category", "");
+  }
+}
+
 // 백업을 현재 내용에 합치거나(isMerge가 true) 현재 내용과 바꿉니다.
 function finishRestore(isMerge) {
   const previous = { records, categories, weeklyGoal };
-  const next = isMerge
-    ? mergeBackup(pendingRestore)
+  const formBefore = { draft, editingId, category: $("category").value };
+  const canUndo = !isUntouched();
+  // 예전 백업에는 분야와 목표가 없으므로, 바꿀 때 현재 것을 그대로 둡니다.
+  const next = isMerge ? mergeBackup(pendingRestore)
+    : pendingRestore.isOld ? { ...previous, records: pendingRestore.records }
     : { records: pendingRestore.records, categories: pendingRestore.categories, weeklyGoal: pendingRestore.weeklyGoal };
   const addedRecordCount = next.records.length - records.length;         // 합칠 때만 씁니다.
   const addedCategoryCount = next.categories.length - categories.length;
@@ -2028,15 +2062,15 @@ function finishRestore(isMerge) {
     return;
   }
   if (!saveData(next)) return;
-  // 수정 중이던 기록이 사라졌다면 수정도 끝냅니다.
-  if (editingId !== null && !records.some((record) => record.id === editingId)) closeEdit();
+  cleanFormAfterRestore();
 
   const message = isMerge ? `새로운 기록 ${addedRecordCount}개와 분야 ${addedCategoryCount}개를 합쳤어요.` : `학습 기록 ${next.records.length}개를 복원했어요.`;
-  showToast(message, previous.records.length === 0 ? {} : {
+  showToast(message, !canUndo ? {} : {
     undo: () => {
       if (!saveData(previous)) return;
-      if (editingId !== null && !records.some((record) => record.id === editingId)) closeEdit();
-      showToast("불러오기 전의 기록으로 되돌렸어요.");
+      cleanFormAfterRestore();
+      restoreFormCategory(formBefore);
+      showToast("불러오기 전으로 되돌렸어요.");
     }
   });
 }
